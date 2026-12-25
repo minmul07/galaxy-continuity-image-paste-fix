@@ -7,7 +7,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0078D4?style=flat-square&logo=windows&logoColor=white)](#requirements)
 [![Rust](https://img.shields.io/badge/Rust-Edition%202024-DEA584?style=flat-square&logo=rust&logoColor=black)](#build-from-source)
 [![Runtime](https://img.shields.io/badge/Runtime-Win32%20%2B%20WIC%20(Zero%20Deps)-2EA44F?style=flat-square)](#key-features)
-[![Binary Size](https://img.shields.io/badge/Binary-~332%20KiB-6E40C9?style=flat-square)](#key-features)
+[![Binary Size](https://img.shields.io/badge/Binary-~342%20KiB-6E40C9?style=flat-square)](#key-features)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](./LICENSE)
 
 **English** · [한국어](./docs/README.ko.md)
@@ -31,7 +31,7 @@ Samsung Continuity Service only starts transferring the real image from your Gal
 | **Browsers & Web Apps** (Chrome, Edge, Notion, Figma, Discord, Slack) | Pastes a `.tmp` file path or fails to paste | Pastes a real **`PNG`** image (preserving transparency) |
 | **Image Editors & Legacy Win32 Apps** (Paint, editors, chat apps) | Rejects `.tmp` file drop or does nothing | Pastes a standard **`CF_DIB`** bitmap or **`PNG`** |
 | **Microsoft Office & Samsung Notes** | Direct Samsung insertion works | **Still works natively** — helper automatically defers while focused |
-| **Runtime & Background Impact** | — | Single **~332 KiB** `.exe`, event-driven (`WM_CLIPBOARDUPDATE`), zero idle polling |
+| **Runtime & Background Impact** | — | Single **~342 KiB** `.exe`, event-driven (`WM_CLIPBOARDUPDATE`), zero idle polling |
 
 ## Key Features
 
@@ -39,7 +39,7 @@ Samsung Continuity Service only starts transferring the real image from your Gal
 - **Full-Fidelity Dual Formats (`PNG` + `CF_DIB`)** — Decodes received bytes via Windows Imaging Component (WIC) by file signature rather than extension, publishing both a lossless `PNG` (preserving alpha, grayscale, indexed palettes, 16-bit channels, and DPI metadata) and a universal bottom-up 24-bit BGR `CF_DIB`.
 - **Anti-Loop Sync Protection** — Keeps Samsung's `B0CD2DD9` tag on the converted clipboard payload so Galaxy Connect will not sync the converted image back to your phone.
 - **Smart Foreground Deferral (UAC-Aware)** — Automatically pauses transfer initiation while `WINWORD`, `EXCEL`, `POWERPNT`, `APPLICATIONFRAMEHOST` (UWP apps), or `*SamsungNotes*` is in the foreground, resuming the moment you switch apps. Falls back to `ToolHelp32` process snapshots so elevated/UAC windows are identified without requiring admin privileges.
-- **Ultra-Lightweight Standalone Binary** — Built in Rust with only the official `windows` crate (`~332 KiB` stripped LTO release `.exe`). Links exclusively against 10 built-in Windows system DLLs — no `.NET`, Visual C++ Redistributable, or MinGW DLLs required.
+- **Ultra-Lightweight Standalone Binary** — Built in Rust with only the official `windows` crate (`~342 KiB` stripped LTO release `.exe`). Links exclusively against 10 built-in Windows system DLLs — no `.NET`, Visual C++ Redistributable, or MinGW DLLs required.
 - **Polished Native Win32 Integration** — Per-Monitor V2 DPI awareness, Common Controls v6 visual styles via `shell32.dll` manifest activation, automatic tray icon recovery after Explorer restarts (`TaskbarCreated`), and a live-updating status menu.
 - **Defensive by Design** — Re-verifies Windows clipboard sequence numbers before staging and atomically under the clipboard lock before writing; rejects directories and NTFS reparse points/symlinks; caps decoding at `64 MiB` and `40,000,000` pixels; cleans up completed staging files while preserving unreadable, oversized, or multi-item transfers for manual recovery.
 
@@ -90,7 +90,7 @@ cd galaxy-continuity-image-paste-fix
 # Run all 22 unit & state-machine tests
 cargo test
 
-# Build the standalone release executable (~332 KiB)
+# Build the standalone release executable (~342 KiB)
 cargo build --release
 ```
 
