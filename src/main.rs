@@ -2,6 +2,7 @@
 
 mod clipboard;
 mod image;
+mod log;
 mod startup;
 mod transfer;
 mod tray;

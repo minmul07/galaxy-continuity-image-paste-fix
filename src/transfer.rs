@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::clipboard::{ClipboardBackend, ClipboardSnapshot, ClipboardWrite};
 use crate::image::{self, ClipboardImage, DecodeOutcome};
+use crate::log::EventLog;
 use crate::winutil::{new_guid_hex, paths_equal_ignore_case};
 
 pub const PLACEHOLDER: &str = "~ClipboardTransferring.tmp";
@@ -28,17 +29,17 @@ const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 #[derive(Debug)]
-struct TransferError;
+struct TransferError(String);
 
 impl From<io::Error> for TransferError {
-    fn from(_: io::Error) -> Self {
-        Self
+    fn from(err: io::Error) -> Self {
+        Self(err.to_string())
     }
 }
 
 impl From<windows::core::Error> for TransferError {
-    fn from(_: windows::core::Error) -> Self {
-        Self
+    fn from(err: windows::core::Error) -> Self {
+        Self(err.to_string())
     }
 }
 
@@ -75,6 +76,15 @@ impl ActiveTransfer {
             decode: DecodeState::Idle,
         }
     }
+
+    /// Identifies this transfer in the log by its folder name and elapsed time.
+    fn describe(&self, now: Instant) -> String {
+        format!(
+            "Transfer {} after {} ms",
+            file_name_lossy(&self.folder),
+            now.saturating_duration_since(self.start_time).as_millis()
+        )
+    }
 }
 
 /// State machine coordinating Samsung placeholder detection, transfer folder polling,
@@ -88,6 +98,8 @@ pub struct TransferController {
     on_decode_ready: Option<Arc<dyn Fn() + Send + Sync>>,
     stable_duration: Duration,
     transfer_timeout: Duration,
+    log: EventLog,
+    logged_sequence: Option<u32>,
 }
 
 impl TransferController {
@@ -96,6 +108,7 @@ impl TransferController {
         samsung_folder: PathBuf,
         transfer_root: PathBuf,
         on_decode_ready: Option<Arc<dyn Fn() + Send + Sync>>,
+        log: EventLog,
     ) -> Self {
         Self {
             samsung_folder,
@@ -106,6 +119,8 @@ impl TransferController {
             on_decode_ready,
             stable_duration: STABLE_DURATION,
             transfer_timeout: TRANSFER_TIMEOUT,
+            log,
+            logged_sequence: None,
         }
     }
 
@@ -121,7 +136,12 @@ impl TransferController {
     pub fn tick(&mut self, clipboard: &dyn ClipboardBackend, now: Instant) -> bool {
         match self.tick_inner(clipboard, now) {
             Ok(keep_running) => keep_running,
-            Err(_) => {
+            Err(TransferError(reason)) => {
+                let subject = self
+                    .active
+                    .as_ref()
+                    .map_or_else(|| "Request".to_string(), |t| t.describe(now));
+                self.log.write(&format!("{subject}: failed: {reason}"));
                 self.active = None;
                 self.status = STATUS_ERROR.to_string();
                 false
@@ -137,6 +157,7 @@ impl TransferController {
         let Some(snapshot) = clipboard.read() else {
             return Ok(true); // Another application currently holds the clipboard open.
         };
+        self.log_clipboard_change(&snapshot);
 
         if self.active.is_some() {
             self.check_transfer(&snapshot, clipboard, now)?;
@@ -147,6 +168,9 @@ impl TransferController {
                 && is_samsung_path(&self.samsung_folder, snapshot.file.as_deref(), PLACEHOLDER)
             {
                 if !clipboard.can_request_transfer() {
+                    if self.status != STATUS_WAIT_APP_SWITCH {
+                        self.log.write("Request deferred by the foreground app");
+                    }
                     self.status = STATUS_WAIT_APP_SWITCH.to_string();
                     return Ok(true);
                 }
@@ -160,6 +184,45 @@ impl TransferController {
         }
 
         Ok(self.active.is_some())
+    }
+
+    /// Logs each observed clipboard change that is Samsung-related or happens during a transfer.
+    /// Unrelated user content is never described, only noted as "other content".
+    fn log_clipboard_change(&mut self, snapshot: &ClipboardSnapshot) {
+        if self.logged_sequence == Some(snapshot.sequence) {
+            return;
+        }
+        self.logged_sequence = Some(snapshot.sequence);
+
+        let file = snapshot.file.as_deref();
+        let folder = file.and_then(Path::parent).filter(|folder| {
+            folder
+                .parent()
+                .is_some_and(|root| paths_equal_ignore_case(root, &self.transfer_root))
+        });
+        let content = if is_samsung_path(&self.samsung_folder, file, PLACEHOLDER) {
+            "placeholder".to_string()
+        } else if is_samsung_path(&self.samsung_folder, file, RECEIVING) {
+            "receiving marker".to_string()
+        } else if let Some(folder) = folder {
+            let is_active = self
+                .active
+                .as_ref()
+                .is_some_and(|t| paths_equal_ignore_case(folder, &t.folder));
+            format!(
+                "file of {} transfer {}",
+                if is_active { "active" } else { "inactive" },
+                file_name_lossy(folder)
+            )
+        } else if self.active.is_some() {
+            "other content".to_string()
+        } else {
+            return;
+        };
+        self.log.write(&format!(
+            "Clipboard seq={} tag={}: {content}",
+            snapshot.sequence, snapshot.has_samsung_tag
+        ));
     }
 
     fn request_transfer(
@@ -195,6 +258,11 @@ impl TransferController {
             return Err(err.into());
         }
 
+        self.log.write(&format!(
+            "Transfer {} started for seq={}",
+            file_name_lossy(&folder),
+            snapshot.sequence
+        ));
         self.active = Some(ActiveTransfer::new(folder, snapshot.sequence, now));
         self.status = STATUS_WAITING_TRANSFER.to_string();
         Ok(true)
@@ -219,13 +287,18 @@ impl TransferController {
             .is_some_and(|parent| paths_equal_ignore_case(parent, &transfer.folder));
 
         if snapshot.sequence != transfer.start_sequence && !is_receiving && !is_result {
+            self.log.write(&format!(
+                "{}: canceled by clipboard seq={}",
+                transfer.describe(now),
+                snapshot.sequence
+            ));
             self.active = None;
             self.status = STATUS_WATCHING.to_string();
             return Ok(());
         }
 
         if now.saturating_duration_since(transfer.start_time) > self.transfer_timeout {
-            self.end_transfer(snapshot.sequence, STATUS_TIMEOUT);
+            self.end_transfer(snapshot.sequence, now, STATUS_TIMEOUT);
             return Ok(());
         }
 
@@ -251,7 +324,7 @@ impl TransferController {
         }
 
         if entries.len() > 1 {
-            self.end_transfer(snapshot.sequence, STATUS_MULTIPLE_ITEMS);
+            self.end_transfer(snapshot.sequence, now, STATUS_MULTIPLE_ITEMS);
             return Ok(());
         }
 
@@ -259,7 +332,7 @@ impl TransferController {
         let meta = entry.metadata()?;
         let attrs = meta.file_attributes();
         if (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            self.end_transfer(snapshot.sequence, STATUS_MULTIPLE_ITEMS);
+            self.end_transfer(snapshot.sequence, now, STATUS_MULTIPLE_ITEMS);
             return Ok(());
         }
 
@@ -270,6 +343,13 @@ impl TransferController {
         };
 
         if transfer.candidate.as_ref() != Some(&candidate) {
+            if transfer.candidate.is_none() {
+                self.log.write(&format!(
+                    "{}: file appeared ({} bytes)",
+                    transfer.describe(now),
+                    candidate.len
+                ));
+            }
             transfer.candidate = Some(candidate.clone());
             transfer.candidate_since = Some(now);
             transfer.decode = DecodeState::Idle;
@@ -301,7 +381,7 @@ impl TransferController {
             match rx.try_recv() {
                 Err(TryRecvError::Empty) => return Ok(()),
                 Err(TryRecvError::Disconnected) => {
-                    self.end_transfer(snapshot.sequence, STATUS_UNREADABLE);
+                    self.end_transfer(snapshot.sequence, now, STATUS_UNREADABLE);
                     return Ok(());
                 }
                 Ok(DecodeOutcome::Retry) => {
@@ -309,7 +389,7 @@ impl TransferController {
                     return Ok(());
                 }
                 Ok(DecodeOutcome::Unreadable) => {
-                    self.end_transfer(snapshot.sequence, STATUS_UNREADABLE);
+                    self.end_transfer(snapshot.sequence, now, STATUS_UNREADABLE);
                     return Ok(());
                 }
                 Ok(DecodeOutcome::Image(img)) => {
@@ -326,7 +406,7 @@ impl TransferController {
             ClipboardWrite::Written => {
                 let message = format!("Image copied to clipboard ({} × {})", img.width, img.height);
                 let folder = transfer.folder.clone();
-                self.end_transfer(snapshot.sequence, message);
+                self.end_transfer(snapshot.sequence, now, message);
                 remove_completed_image(&candidate.path, &folder);
             }
             ClipboardWrite::Changed | ClipboardWrite::Busy => {
@@ -337,11 +417,21 @@ impl TransferController {
         Ok(())
     }
 
-    fn end_transfer(&mut self, sequence: u32, message: impl Into<String>) {
-        self.handled_sequence = Some(sequence);
-        self.active = None;
+    fn end_transfer(&mut self, sequence: u32, now: Instant, message: impl Into<String>) {
         self.status = message.into();
+        if let Some(transfer) = self.active.take() {
+            self.log
+                .write(&format!("{}: {}", transfer.describe(now), self.status));
+        }
+        self.handled_sequence = Some(sequence);
     }
+}
+
+fn file_name_lossy(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn is_samsung_path(samsung_folder: &Path, path: Option<&Path>, name: &str) -> bool {
@@ -429,7 +519,12 @@ mod tests {
         fs::create_dir_all(&samsung_folder).expect("samsung dir");
         fs::create_dir_all(&transfer_root).expect("transfers dir");
 
-        let mut ctrl = TransferController::new(samsung_folder.clone(), transfer_root.clone(), None);
+        let mut ctrl = TransferController::new(
+            samsung_folder.clone(),
+            transfer_root.clone(),
+            None,
+            EventLog::new(root.join(crate::log::LOG_FILE)),
+        );
         ctrl.stable_duration = stable;
         ctrl.transfer_timeout = timeout;
         (root, samsung_folder, ctrl)
@@ -628,6 +723,58 @@ mod tests {
         assert!(ctrl.active.is_none());
         assert_eq!(ctrl.status(), STATUS_WATCHING);
         assert_eq!(ctrl.handled_sequence, Some(41));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn logs_superseded_transfer_and_its_late_file() {
+        let (root, samsung_folder, mut ctrl) = setup_controller(
+            "log-superseded",
+            Duration::from_millis(50),
+            Duration::from_secs(30),
+        );
+        let placeholder = samsung_folder.join(PLACEHOLDER);
+        fs::write(&placeholder, b"").expect("placeholder");
+        let snapshot = |sequence, file: PathBuf| {
+            Some(ClipboardSnapshot {
+                sequence,
+                file: Some(file),
+                has_samsung_tag: true,
+            })
+        };
+
+        let t0 = Instant::now();
+        let mock = MockClipboard::new(snapshot(40, placeholder.clone()));
+        ctrl.tick(&mock, t0);
+        let first = active_transfer_folder(&ctrl);
+
+        // A second placeholder replaces the first transfer, whose file is then published late.
+        mock.set_snapshot(snapshot(41, placeholder));
+        ctrl.tick(&mock, t0 + Duration::from_millis(7500));
+        let second = active_transfer_folder(&ctrl);
+        mock.set_snapshot(snapshot(42, first.join("private-name.png")));
+        ctrl.tick(&mock, t0 + Duration::from_millis(7650));
+
+        // Unrelated copies outside a transfer are not logged.
+        mock.set_snapshot(snapshot(43, root.join("private-name.txt")));
+        ctrl.tick(&mock, t0 + Duration::from_millis(7800));
+
+        let (first, second) = (file_name_lossy(&first), file_name_lossy(&second));
+        let text = fs::read_to_string(root.join(crate::log::LOG_FILE)).expect("read log");
+        let messages: Vec<_> = text.lines().map(|line| &line[24..]).collect();
+        assert_eq!(
+            messages,
+            [
+                "Clipboard seq=40 tag=true: placeholder".to_string(),
+                format!("Transfer {first} started for seq=40"),
+                "Clipboard seq=41 tag=true: placeholder".to_string(),
+                format!("Transfer {first} after 7500 ms: canceled by clipboard seq=41"),
+                format!("Transfer {second} started for seq=41"),
+                format!("Clipboard seq=42 tag=true: file of inactive transfer {first}"),
+                format!("Transfer {second} after 150 ms: canceled by clipboard seq=42"),
+            ]
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

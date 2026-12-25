@@ -27,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Error, PCWSTR, PWSTR, w};
 
 use crate::clipboard::NativeClipboard;
+use crate::log::EventLog;
 use crate::startup;
 use crate::transfer::TransferController;
 use crate::winutil::{known_folder_path, show_message_box, to_wide_null};
@@ -200,7 +201,14 @@ pub fn run() -> windows::core::Result<()> {
 
     // SAFETY: Static null-terminated string literal.
     let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-    let controller = TransferController::new(samsung_folder, transfer_root, Some(on_decode_ready));
+    let log = EventLog::new(transfer_root.with_file_name(crate::log::LOG_FILE));
+    log.write(concat!("Helper started (v", env!("CARGO_PKG_VERSION"), ")"));
+    let controller = TransferController::new(
+        samsung_folder,
+        transfer_root,
+        Some(on_decode_ready),
+        log.clone(),
+    );
 
     let state = Box::new(RefCell::new(TrayState {
         hwnd,
@@ -254,6 +262,7 @@ pub fn run() -> windows::core::Result<()> {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         drop(Box::from_raw(state_ptr));
     }
+    log.write("Helper exited");
 
     Ok(())
 }

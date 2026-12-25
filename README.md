@@ -87,7 +87,7 @@ Prerequisites: [Rust toolchain](https://www.rust-lang.org/tools/install) **1.85+
 git clone https://github.com/minmul07/galaxy-continuity-image-paste-fix.git
 cd galaxy-continuity-image-paste-fix
 
-# Run all 20 unit & state-machine tests
+# Run all 22 unit & state-machine tests
 cargo test
 
 # Build the standalone release executable (~332 KiB)
@@ -156,6 +156,7 @@ galaxy-continuity-image-paste-fix/
     ├── transfer.rs      # Deterministic `TransferController` state machine & worker coordination
     ├── clipboard.rs     # `ClipboardBackend` trait, Win32 clipboard I/O, ToolHelp32 process fallback
     ├── image.rs         # Content-sniffed WIC decoding, native PNG & bottom-up 24-bit CF_DIB encoders
+    ├── log.rs           # Size-capped diagnostic event log (`helper.log`)
     ├── startup.rs       # `HKCU\...\Run` autostart toggle & File Explorer launcher
     └── winutil.rs       # RAII guards (`ComGuard`, `HandleGuard`, `VisualStylesGuard`) & Win32 helpers
 ```
@@ -170,7 +171,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-The test suite includes **20 automated tests** covering BMP/PNG round-trip conversion, extension-independent content sniffing, grayscale/indexed/16-bit PNG preservation, exclusive-lock retries, file/pixel limit enforcement, foreground process filtering + `ToolHelp32` resolution, live popup menu status updates, and full transfer state-machine transitions.
+The test suite includes **22 automated tests** covering BMP/PNG round-trip conversion, extension-independent content sniffing, grayscale/indexed/16-bit PNG preservation, exclusive-lock retries, file/pixel limit enforcement, foreground process filtering + `ToolHelp32` resolution, live popup menu status updates, and full transfer state-machine transitions.
 
 ## Troubleshooting & FAQ
 
@@ -192,6 +193,13 @@ Decoding uses Windows Imaging Component (WIC). Standard formats (PNG, JPEG, BMP,
 <summary><strong>I moved the <code>.exe</code> to another folder and login autostart stopped working.</strong></summary>
 
 `Run at Windows login` stores the exact path of the running executable in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Run the `.exe` from its new location and toggle `Run at Windows login` off and back on to update the path.
+
+</details>
+
+<details>
+<summary><strong>Where can I see why a transfer failed?</strong></summary>
+
+Transfer starts, cancellations, timeouts, and errors are recorded in `%LOCALAPPDATA%\GalaxyClipboardHelper\helper.log` (rotated to `helper.old.log` at 512 KiB). Clipboard contents and image file names are not recorded.
 
 </details>
 

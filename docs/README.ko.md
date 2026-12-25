@@ -87,7 +87,7 @@ flowchart TD
 git clone https://github.com/minmul07/galaxy-continuity-image-paste-fix.git
 cd galaxy-continuity-image-paste-fix
 
-# 단위 테스트 및 상태 머신 테스트 20개 실행
+# 단위 테스트 및 상태 머신 테스트 22개 실행
 cargo test
 
 # 단일 릴리스 실행 파일(~332 KiB) 빌드
@@ -159,6 +159,7 @@ galaxy-continuity-image-paste-fix/
     ├── transfer.rs      # 결정적 `TransferController` 상태 머신 및 백그라운드 디코드 조율
     ├── clipboard.rs     # `ClipboardBackend` 트레이트, Win32 클립보드 I/O, ToolHelp32 폴백
     ├── image.rs         # 시그니처 기반 WIC 디코더, 원본 포맷 보존 PNG 및 24비트 CF_DIB 인코더
+    ├── log.rs           # 크기 제한이 있는 진단용 이벤트 로그(`helper.log`)
     ├── startup.rs       # `HKCU\...\Run` 시작 프로그램 토글 및 탐색기 열기
     └── winutil.rs       # RAII 가드(`ComGuard`, `HandleGuard`, `VisualStylesGuard`) 및 Win32 유틸
 ```
@@ -173,7 +174,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-총 **20개의 자동화 테스트**가 BMP/PNG 라운드트립, 확장자 무관 시그니처 디코딩, 그레이스케일·인덱스·16비트 PNG 포맷 보존, 배타적 잠금 재시도, 파일/픽셀 상한 검증, 포그라운드 프로세스 필터링 및 `ToolHelp32` 폴백, 팝업 메뉴 상태 갱신, 전체 전송 상태 머신 흐름을 검증합니다.
+총 **22개의 자동화 테스트**가 BMP/PNG 라운드트립, 확장자 무관 시그니처 디코딩, 그레이스케일·인덱스·16비트 PNG 포맷 보존, 배타적 잠금 재시도, 파일/픽셀 상한 검증, 포그라운드 프로세스 필터링 및 `ToolHelp32` 폴백, 팝업 메뉴 상태 갱신, 전체 전송 상태 머신 흐름을 검증합니다.
 
 ## 문제 해결 및 FAQ
 
@@ -195,6 +196,13 @@ Microsoft Word(`WINWORD`), Excel(`EXCEL`), PowerPoint(`POWERPNT`), UWP 호스트
 <summary><strong><code>.exe</code> 파일 위치를 옮겼더니 로그인 시 자동 실행이 안 돼요.</strong></summary>
 
 `Run at Windows login`은 토글 시점의 실행 파일 경로를 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`에 기록합니다. 새 위치에서 `.exe`를 실행한 뒤 `Run at Windows login`을 한 번 껐다가 다시 켜면 경로가 갱신됩니다.
+
+</details>
+
+<details>
+<summary><strong>전송이 실패한 이유는 어디서 확인하나요?</strong></summary>
+
+전송 시작, 취소, 시간 초과, 오류가 `%LOCALAPPDATA%\GalaxyClipboardHelper\helper.log`에 기록됩니다(512KiB를 넘으면 `helper.old.log`로 교체). 클립보드 내용과 이미지 파일 이름은 기록하지 않습니다.
 
 </details>
 
