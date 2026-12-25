@@ -37,7 +37,7 @@ const FILE_SHARE_READ_ONLY: u32 = 1;
 const ERROR_SHARING_VIOLATION: i32 = 32;
 const ERROR_LOCK_VIOLATION: i32 = 33;
 
-/// Decoded and clipboard-ready PNG and top-down 24-bit BGR DIB representations of an image.
+/// Decoded and clipboard-ready PNG and bottom-up 24-bit BGR DIB representations of an image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipboardImage {
     pub png: Vec<u8>,
@@ -287,7 +287,8 @@ unsafe fn encode_dib(
     width: u32,
     height: u32,
 ) -> windows::core::Result<Vec<u8>> {
-    // Top-down, uncompressed 24-bit BGR DIB with 4-byte aligned rows, matching C# EncodeDib.
+    // Bottom-up, uncompressed 24-bit BGR DIB with 4-byte aligned rows. The height must stay positive:
+    // Windows fails to synthesize CF_BITMAP from a top-down CF_DIB (ERROR_INVALID_PARAMETER).
     const HEADER_SIZE: usize = 40;
     let width_i32 = i32::try_from(width).map_err(|_| Error::from(E_FAIL))?;
     let height_i32 = i32::try_from(height).map_err(|_| Error::from(E_FAIL))?;
@@ -308,7 +309,7 @@ unsafe fn encode_dib(
     let mut dib = vec![0u8; total_size];
     dib[0..4].copy_from_slice(&(HEADER_SIZE as i32).to_le_bytes());
     dib[4..8].copy_from_slice(&width_i32.to_le_bytes());
-    dib[8..12].copy_from_slice(&(-height_i32).to_le_bytes());
+    dib[8..12].copy_from_slice(&height_i32.to_le_bytes());
     dib[12..14].copy_from_slice(&1u16.to_le_bytes());
     dib[14..16].copy_from_slice(&24u16.to_le_bytes());
     dib[20..24].copy_from_slice(&data_size_i32.to_le_bytes());
@@ -325,6 +326,12 @@ unsafe fn encode_dib(
             WICBitmapPaletteTypeCustom,
         )?;
         converter.CopyPixels(ptr::null(), stride_u32, &mut dib[HEADER_SIZE..])?;
+    }
+
+    // WIC writes rows top to bottom; reverse them in place for the bottom-up layout.
+    let mut rows = dib[HEADER_SIZE..].chunks_exact_mut(stride);
+    while let (Some(top), Some(bottom)) = (rows.next(), rows.next_back()) {
+        top.swap_with_slice(bottom);
     }
 
     Ok(dib)
@@ -570,15 +577,15 @@ pub(crate) mod tests {
         assert_eq!(img.dib.len(), 40 + 24);
         assert_eq!(i32::from_le_bytes(img.dib[0..4].try_into().unwrap()), 40);
         assert_eq!(i32::from_le_bytes(img.dib[4..8].try_into().unwrap()), 3);
-        assert_eq!(i32::from_le_bytes(img.dib[8..12].try_into().unwrap()), -2);
+        assert_eq!(i32::from_le_bytes(img.dib[8..12].try_into().unwrap()), 2);
         assert_eq!(u16::from_le_bytes(img.dib[12..14].try_into().unwrap()), 1);
         assert_eq!(u16::from_le_bytes(img.dib[14..16].try_into().unwrap()), 24);
         assert_eq!(i32::from_le_bytes(img.dib[16..20].try_into().unwrap()), 0);
         assert_eq!(i32::from_le_bytes(img.dib[20..24].try_into().unwrap()), 24);
 
-        // DIB pixel checks (row 0 = Red, Green, Blue; row 1 = White, Black, Yellow)
-        assert_eq!(&img.dib[40..49], &[0, 0, 255, 0, 255, 0, 255, 0, 0]);
-        assert_eq!(&img.dib[52..61], &[255, 255, 255, 0, 0, 0, 0, 255, 255]);
+        // DIB pixel checks, bottom row first (White, Black, Yellow; then Red, Green, Blue)
+        assert_eq!(&img.dib[40..49], &[255, 255, 255, 0, 0, 0, 0, 255, 255]);
+        assert_eq!(&img.dib[52..61], &[0, 0, 255, 0, 255, 0, 255, 0, 0]);
 
         let (pw, ph, rgba) = decode_png_pixels_rgba(&img.png);
         assert_eq!((pw, ph), (3, 2));

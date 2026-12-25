@@ -36,7 +36,7 @@ Samsung Continuity Service only starts transferring the real image from your Gal
 ## Key Features
 
 - **Non-Invasive Native Trigger** — Triggers Samsung's own remote transfer by staging a copy of the placeholder file into a temporary directory. No global keyboard hooks, no synthetic input injection, no Explorer UI automation, and no modified Samsung binaries.
-- **Full-Fidelity Dual Formats (`PNG` + `CF_DIB`)** — Decodes received bytes via Windows Imaging Component (WIC) by file signature rather than extension, publishing both a lossless `PNG` (preserving alpha, grayscale, indexed palettes, 16-bit channels, and DPI metadata) and a universal top-down 24-bit BGR `CF_DIB`.
+- **Full-Fidelity Dual Formats (`PNG` + `CF_DIB`)** — Decodes received bytes via Windows Imaging Component (WIC) by file signature rather than extension, publishing both a lossless `PNG` (preserving alpha, grayscale, indexed palettes, 16-bit channels, and DPI metadata) and a universal bottom-up 24-bit BGR `CF_DIB`.
 - **Anti-Loop Sync Protection** — Keeps Samsung's `B0CD2DD9` tag on the converted clipboard payload so Galaxy Connect will not sync the converted image back to your phone.
 - **Smart Foreground Deferral (UAC-Aware)** — Automatically pauses transfer initiation while `WINWORD`, `EXCEL`, `POWERPNT`, `APPLICATIONFRAMEHOST` (UWP apps), or `*SamsungNotes*` is in the foreground, resuming the moment you switch apps. Falls back to `ToolHelp32` process snapshots so elevated/UAC windows are identified without requiring admin privileges.
 - **Ultra-Lightweight Standalone Binary** — Built in Rust with only the official `windows` crate (`~332 KiB` stripped LTO release `.exe`). Links exclusively against 10 built-in Windows system DLLs — no `.NET`, Visual C++ Redistributable, or MinGW DLLs required.
@@ -155,7 +155,7 @@ galaxy-continuity-image-paste-fix/
     ├── tray.rs          # Hidden tool window, tray icon, TaskbarCreated recovery, live popup menu
     ├── transfer.rs      # Deterministic `TransferController` state machine & worker coordination
     ├── clipboard.rs     # `ClipboardBackend` trait, Win32 clipboard I/O, ToolHelp32 process fallback
-    ├── image.rs         # Content-sniffed WIC decoding, native PNG & top-down 24-bit CF_DIB encoders
+    ├── image.rs         # Content-sniffed WIC decoding, native PNG & bottom-up 24-bit CF_DIB encoders
     ├── startup.rs       # `HKCU\...\Run` autostart toggle & File Explorer launcher
     └── winutil.rs       # RAII guards (`ComGuard`, `HandleGuard`, `VisualStylesGuard`) & Win32 helpers
 ```
